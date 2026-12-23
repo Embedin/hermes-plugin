@@ -1,0 +1,5 @@
+name: embedin-upload
+version: "0.1.0"
+description: Upload selected local files to an Embedin media library.
+provides_tools:
+  - embedin_upload_file

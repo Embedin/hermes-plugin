@@ -1,5 +1,61 @@
-# Hermes Plugin
+# Embedin upload plugin
 
-Standalone repository for a Hermes plugin intended to integrate with Embedin apps.
+Upload a user-selected local video, image, or PDF to your Embedin media library from Hermes.
+Video is sent to Bunny Stream and remains processing until encoding finishes. Images and PDFs
+are uploaded to S3 and registered in the media library. Uploads do not create courses or request
+transcription.
 
-Plugin behavior and implementation are not defined yet.
+## Requirements
+
+- An Embedin API deployment with the experimental MCP integration and `media:upload` scope enabled.
+  The API changes accompanying this plugin must be deployed first; the MCP feature flag defaults to off.
+- Hermes Agent with native plugins and `ctx.call_mcp` support (tested with the v1.0.8 plugin validator).
+- `ffprobe` on the Hermes host for video duration validation.
+- Hermes and the selected local file must be on the same machine. The plugin supports MP4, MOV, WebM,
+  JPG, PNG, WebP, GIF, and PDF; files must be nonempty and at most 1 GiB. Videos must be at most 30 minutes.
+  The plugin checks video duration locally; the MCP API cannot independently enforce the video duration
+  or the actual transfer size through Bunny's presigned TUS credentials.
+
+## Setup
+
+Install this repository as a Hermes plugin, enable it, and restart Hermes. For a published Git repository:
+
+```sh
+hermes plugins install Embedin/hermes-plugin
+hermes plugins enable embedin-upload
+```
+
+In the Hermes profile's `config.yaml`, configure the Embedin MCP server and grant the plugin access to it:
+
+```yaml
+mcp_servers:
+  embedin:
+    url: https://YOUR-EMBEDIN-API/mcp
+    auth: oauth
+    oauth:
+      scope: media:upload
+plugins:
+  enabled:
+    - embedin-upload
+  entries:
+    embedin-upload:
+      mcp_allowlist:
+        - embedin
+```
+
+Replace the URL with your API's actual public URL, then run `hermes mcp login embedin` and approve
+the upload permission in Embedin. If the connection already uses other scopes, include the scopes
+you still need and reconnect. Ensure the `begin_media_upload` and `finish_media_upload` MCP tools
+are enabled if you use a tool allowlist. The plugin has access to every tool exposed by the granted
+MCP server; only grant access to a server you trust.
+
+Ask Hermes, for example: “Upload `/absolute/path/lesson.mp4` to my Embedin media library.”
+Confirm the exact file when asked. The plugin can read local files accessible to the Hermes process;
+only install it in a trusted environment. MCP upload credentials are temporary but sensitive; do not
+share tool responses containing them. File contents are sent to Embedin's configured storage providers.
+
+Uploads that fail or time out can leave incomplete media records. Check the media library before
+retrying to avoid duplicates. Uploaded videos may take time to finish processing. Hermes logout removes
+local tokens, but account-level server-side connection revocation is not yet available. The MCP
+integration is experimental and should remain disabled in production until its documented release
+blockers are addressed.
