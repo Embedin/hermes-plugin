@@ -30,7 +30,7 @@ In the Hermes profile's `config.yaml`, configure the Embedin MCP server and gran
 ```yaml
 mcp_servers:
   embedin:
-    url: https://YOUR-EMBEDIN-API/mcp
+    url: https://app.embedin.com/api/mcp
     auth: oauth
     oauth:
       scope: media:upload
@@ -43,8 +43,9 @@ plugins:
         - embedin
 ```
 
-Replace the URL with your API's actual public URL, then run `hermes mcp login embedin` and approve
-the upload permission in Embedin. If the connection already uses other scopes, include the scopes
+This production URL requires the matching API and frontend proxy changes to be deployed and MCP enabled;
+it has not yet been verified in production. For another deployment, use its app origin and `/api/mcp`. Then run
+`hermes mcp login embedin` and approve the upload permission in Embedin. If the connection already uses other scopes, include the scopes
 you still need and reconnect. Ensure the `begin_media_upload` and `finish_media_upload` MCP tools
 are enabled if you use a tool allowlist.
 
