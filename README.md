@@ -46,8 +46,25 @@ plugins:
 Replace the URL with your API's actual public URL, then run `hermes mcp login embedin` and approve
 the upload permission in Embedin. If the connection already uses other scopes, include the scopes
 you still need and reconnect. Ensure the `begin_media_upload` and `finish_media_upload` MCP tools
-are enabled if you use a tool allowlist. The plugin has access to every tool exposed by the granted
-MCP server; only grant access to a server you trust.
+are enabled if you use a tool allowlist.
+
+### Grant the plugin access to Embedin
+
+Hermes requires a separate, explicit grant for the plugin to use the MCP connection. If you did not
+add the `mcp_allowlist` above, run:
+
+```sh
+hermes config set --force plugins.entries.embedin-upload.mcp_allowlist '[embedin]'
+```
+
+Verify it with `hermes config get plugins.entries.embedin-upload.mcp_allowlist`. If an existing
+allowlist contains other servers you want to keep, edit it with `hermes config edit` instead: the
+command above replaces the entire list.
+
+This grant gives the plugin access to every tool exposed by that MCP server, not just uploads. Only
+grant access to a server you trust, and request only the OAuth scopes you need. If Hermes reports that
+the plugin has not been granted access, check that the server is named `embedin` and the grant is in
+the active Hermes profile, then restart Hermes and retry.
 
 Ask Hermes, for example: “Upload `/absolute/path/lesson.mp4` to my Embedin media library.”
 Confirm the exact file when asked. The plugin can read local files accessible to the Hermes process;
