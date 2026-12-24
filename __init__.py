@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import hashlib
 import http.client
 import json
 import math
@@ -67,7 +68,7 @@ def _allowlist(entry):
     return value
 
 
-def _connect(ctx, store, authenticate, environment=None):
+def _connect(store, environment=None, confirmation=None, deauthenticate=None):
     version = store.cas_version()
     config = store.read("merged", on_error="raise", backup=False)
     raw_config = store.read("raw", on_error="raise", backup=False)
@@ -100,6 +101,7 @@ def _connect(ctx, store, authenticate, environment=None):
         raw_allowlist = _allowlist(raw_entry) if "mcp_allowlist" in raw_entry else allowlist
         changes["plugins.entries.embedin.mcp_allowlist"] = [*raw_allowlist, "embedin"]
 
+    switching = False
     if "embedin" not in servers:
         server = {"url": _ENVIRONMENT_URLS[environment or "production"], "auth": "oauth", "oauth": {"scope": " ".join(_SCOPES)}}
         changes["mcp_servers.embedin"] = server
@@ -108,10 +110,15 @@ def _connect(ctx, store, authenticate, environment=None):
         if not isinstance(server, dict):
             raise ConnectError("The existing 'embedin' MCP connection must be a mapping.")
         if environment and server.get("url") != _ENVIRONMENT_URLS[environment]:
-            raise ConnectError(
-                f"The existing Embedin connection does not use {environment}. "
-                "Update it with 'hermes config edit' before reconnecting; no settings were changed."
-            )
+            raw_server = _mapping(_mapping(raw_config, "mcp_servers"), "embedin")
+            raw_url = raw_server.get("url")
+            if isinstance(raw_url, str) and "${" in raw_url:
+                raise ConnectError("Update the environment-managed Embedin URL before switching connections.")
+            if server.get("headers") or set(_mapping(server, "oauth")) - {"scope"}:
+                raise ConnectError("Remove the existing connection's custom headers or OAuth settings before switching environments.")
+            server = {**server, "url": _ENVIRONMENT_URLS[environment]}
+            changes["mcp_servers.embedin.url"] = server["url"]
+            switching = True
 
     url = server.get("url")
     parsed = urlsplit(url) if isinstance(url, str) else None
@@ -149,13 +156,25 @@ def _connect(ctx, store, authenticate, environment=None):
         migration_note = " Settings from the former embedin-upload plugin will also be copied."
         if additional_grants:
             migration_note += f" This also grants access to these previously allowed servers: {', '.join(additional_grants)}."
-    approval = ctx.ask_choice(
-        f"Allow the Embedin plugin to access every tool exposed by the Embedin MCP server at "
-        f"{parsed.scheme}://{host}?{requested_scopes}{migration_note}",
-        [{"value": "allow", "label": "Allow"}, {"value": "cancel", "label": "Cancel"}],
+    switch_note = (
+        " This switches the existing connection and clears its saved OAuth sign-in."
+        if switching else ""
     )
-    if approval != "allow":
-        return "Embedin connection setup cancelled; nothing was changed."
+    review = (
+        f"Allow the Embedin plugin to access every tool exposed by the Embedin MCP server at "
+        f"{parsed.scheme}://{host}?{requested_scopes}{migration_note}{switch_note}"
+    )
+    plan = repr((version, environment, server, changes, allowlist, legacy_allowlist)).encode("utf-8")
+    review_code = hashlib.sha256(plan).hexdigest()[:16]
+    command = "/embedin-connect" + (f" {environment}" if environment else "")
+    if confirmation is None:
+        return f"{review}\n\nTo approve, run: {command} confirm {review_code}\nOtherwise, do nothing."
+    if confirmation != review_code:
+        return f"Setup changed or the confirmation code is invalid. Run {command} again to review it."
+    if switching:
+        if deauthenticate is None:
+            raise ConnectError("Cannot clear the existing OAuth sign-in; no settings were changed.")
+        deauthenticate()
     if changes:
         store.patch_keys(set_keys=changes, expected_version=version)
 
@@ -163,23 +182,15 @@ def _connect(ctx, store, authenticate, environment=None):
         " This existing connection has no explicit OAuth scope; ensure it grants media:upload."
         if scope is None else ""
     )
-    sign_in = ctx.ask_choice(
-        "Sign in to Embedin now? Reconnecting replaces the current OAuth login.",
-        [{"value": "signin", "label": "Sign in"}, {"value": "later", "label": "Later"}],
-    )
-    if sign_in != "signin":
-        return "Plugin access saved. Sign in through Hermes MCP Connections, then restart Hermes." + scope_note
-    try:
-        authenticate()
-    except (RuntimeError, ValueError, OSError):
-        return "Plugin access saved, but sign-in did not complete. Retry in Hermes MCP Connections, then restart Hermes." + scope_note
-    return "Plugin access saved and Embedin sign-in completed. Restart Hermes to load the connection." + scope_note
+    return "Plugin access saved. Sign in through Hermes MCP Connections, then restart Hermes." + scope_note
 
 
 def _connect_command(ctx, raw_args):
-    environment = raw_args.strip().lower()
-    if environment and environment not in _ENVIRONMENT_URLS:
-        return "Usage: /embedin-connect [production|development|local]"
+    args = raw_args.strip().lower().split()
+    environment = args.pop(0) if args and args[0] in _ENVIRONMENT_URLS else None
+    if args and (len(args) != 2 or args[0] != "confirm"):
+        return "Usage: /embedin-connect [production|development|local] [confirm CODE]"
+    confirmation = args[1] if args else None
     if ctx.plugin_id != "embedin":
         return "Install and enable this plugin as 'embedin', then restart Hermes and run /embedin-connect again."
     try:
@@ -188,14 +199,23 @@ def _connect_command(ctx, raw_args):
         from hermes_cli.mcp_picker import execute_server_action
     except ImportError:
         return "This Hermes version does not support the Embedin setup flow. Update Hermes and try again."
+    cleared_sign_in = False
+
+    def clear_sign_in():
+        nonlocal cleared_sign_in
+        cleared_sign_in = True
+        execute_server_action("embedin", "deauthenticate")
+
     try:
-        return _connect(ctx, ConfigStore.active(), lambda: execute_server_action("embedin", "authenticate"), environment or None)
+        return _connect(ConfigStore.active(), environment, confirmation, deauthenticate=clear_sign_in)
     except ConfigVersionConflictError:
-        return "Hermes configuration changed during setup. Run /embedin-connect again."
-    except (ConnectError, ConfigWriteError, OSError, ValueError) as exc:
+        return ("The previous sign-in may have been cleared. " if cleared_sign_in else "") + \
+            "Hermes configuration changed during setup. Run /embedin-connect again."
+    except (ConnectError, ConfigWriteError, OSError, RuntimeError, ValueError) as exc:
         if isinstance(exc, ConnectError):
             return str(exc)
-        return "Could not update Hermes configuration. Check the active profile and try again."
+        return ("The previous sign-in may have been cleared. " if cleared_sign_in else "") + \
+            "Could not complete Embedin setup. Check the active profile and try again."
 
 
 def _call(ctx, tool, arguments):

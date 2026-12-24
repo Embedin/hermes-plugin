@@ -9,7 +9,7 @@ transcription.
 
 - An Embedin API deployment with the experimental MCP integration and the required MCP scopes enabled.
   The API changes accompanying this plugin must be deployed first; the MCP feature flag defaults to off.
-- Hermes Agent with native plugins, `ctx.call_mcp`, and interactive plugin choices (tested with v1.0.8).
+- Hermes Agent with native plugins and `ctx.call_mcp` (tested with v1.0.8).
 - `ffprobe` on the Hermes host for video duration validation.
 - Hermes and the selected local file must be on the same machine. The plugin supports MP4, MOV, WebM,
   JPG, PNG, WebP, GIF, and PDF; files must be nonempty and at most 1 GiB. Videos must be at most 30 minutes.
@@ -34,13 +34,14 @@ the old settings and MCP server grants to the new ID. Existing `embedin` setting
 the old settings remain untouched. Do not enable both versions at once.
 
 In a Hermes chat, choose **/embedin-connect** from the slash-command menu. If no server named
-`embedin` exists, the command creates a production connection by default. To use another environment
-for a new connection, enter `/embedin-connect development` or `/embedin-connect local` instead.
-An existing connection is preserved. To switch environments, run `hermes mcp logout embedin`,
-then use `hermes config edit` to update `mcp_servers.embedin.url` and run `/embedin-connect` to
-sign in again. Review the server and select **Allow**
-to grant the plugin access, then choose **Sign in** to authorize Embedin in your browser. Restart
-Hermes after signing in to load the connection. The
+`embedin` exists, the command creates a production connection by default. Use
+`/embedin-connect development` or `/embedin-connect local` to select another environment.
+Without an argument, an existing connection is preserved. If an explicit environment switches
+an existing connection, approval clears its saved OAuth sign-in before updating the URL.
+Review the displayed permissions and run the exact confirmation command shown to grant access.
+If the configuration changes before confirmation, review it again. Then sign in through Hermes
+MCP Connections and restart Hermes to load the connection. Environment-managed URLs and custom
+authentication settings must be updated manually. The
 development URL is `https://app-dev.embedin.com/api/mcp`; the matching API and frontend changes
 must be deployed and MCP enabled.
 
@@ -51,8 +52,8 @@ server grants are preserved. If the existing connection has no explicitly config
 check in Hermes MCP Connections that it grants `media:upload`.
 
 The grant gives the plugin access to every tool exposed by that MCP server, not just uploads.
-Only allow a server you trust. Reconnecting replaces the current OAuth login; if you choose
-**Later** or sign-in fails, use Hermes MCP Connections to sign in. Ensure the
+Only allow a server you trust. Reconnecting replaces the current OAuth login; to sign in,
+use Hermes MCP Connections. Ensure the
 `begin_media_upload` and `finish_media_upload` MCP tools are enabled if you use a tool allowlist.
 If the command is unavailable, update Hermes and restart it after enabling the plugin.
 The setup uses Hermes v1.0.8 configuration and connection APIs, which are not part of its public
