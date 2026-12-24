@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location("embedin_plugin", Path(__file__).parents[1] / "__init__.py")
@@ -37,6 +38,31 @@ class FakeContext:
 
 
 class ConnectTests(unittest.TestCase):
+    def test_plugin_toolset_does_not_shadow_mcp_server(self):
+        from tools.registry import ToolRegistry
+        from tools import toolsets
+
+        registry = ToolRegistry()
+
+        class RegistrationContext:
+            def register_command(self, *args, **kwargs):
+                pass
+
+            def register_tool(self, **kwargs):
+                registry.register(**kwargs)
+
+        plugin.register(RegistrationContext())
+        registry.register(
+            name="mcp__embedin__list_media",
+            toolset="mcp-embedin",
+            schema={"name": "mcp__embedin__list_media"},
+            handler=lambda args: None,
+        )
+        registry.register_toolset_alias("embedin", "mcp-embedin")
+        with patch.object(toolsets, "_registry", return_value=registry):
+            self.assertIn("mcp__embedin__list_media", toolsets.get_toolset("embedin")["tools"])
+            self.assertIn("embedin_upload_file", toolsets.get_toolset("embedin-upload")["tools"])
+
     def test_new_connection_requires_consent_and_can_sign_in(self):
         store = FakeStore({})
         ctx = FakeContext("development", "allow", "signin")

@@ -362,7 +362,7 @@ def register(ctx):
 
     ctx.register_tool(
         name="embedin_upload_file",
-        toolset="embedin",
+        toolset="embedin-upload",
         schema={
             "name": "embedin_upload_file",
             "description": (
