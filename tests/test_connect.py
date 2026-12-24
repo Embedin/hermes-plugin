@@ -30,11 +30,17 @@ class FakeStore:
 class FakeContext:
     plugin_id = "embedin"
 
+    def __init__(self, choice="allow"):
+        self.choice = choice
+        self.questions = []
+
+    def ask_choice(self, question, choices):
+        self.questions.append(question)
+        return self.choice
+
 
 def approve(store, environment=None, deauthenticate=None):
-    preview = plugin._connect(store, environment, deauthenticate=deauthenticate)
-    code = preview.split("confirm ", 1)[1].split()[0]
-    return plugin._connect(store, environment, code, deauthenticate=deauthenticate)
+    return plugin._connect(FakeContext(), store, environment, deauthenticate=deauthenticate)
 
 
 class ConnectTests(unittest.TestCase):
@@ -90,14 +96,10 @@ class ConnectTests(unittest.TestCase):
             self.assertIn("mcp__embedin__list_media", toolsets.get_toolset("embedin")["tools"])
             self.assertIn("embedin_upload_file", toolsets.get_toolset("embedin-upload")["tools"])
 
-    def test_new_connection_requires_explicit_confirmation(self):
+    def test_new_connection_uses_ui_approval(self):
         store = FakeStore({})
-        preview = plugin._connect(store)
-        self.assertIn("every tool", preview)
-        self.assertIn("courses:embed:write", preview)
-        self.assertEqual(store.writes, [])
-        code = preview.split("confirm ", 1)[1].split()[0]
-        result = plugin._connect(store, confirmation=code)
+        ctx = FakeContext()
+        result = plugin._connect(ctx, store)
         changes = store.writes[0]
         self.assertEqual(changes["expected_version"], "version")
         self.assertEqual(changes["set_keys"]["mcp_servers.embedin"], {
@@ -106,21 +108,14 @@ class ConnectTests(unittest.TestCase):
             "oauth": {"scope": "media:read media:upload transcripts:read courses:read courses:published:create courses:embed:write"},
         })
         self.assertEqual(changes["set_keys"]["plugins.entries.embedin.mcp_allowlist"], ["embedin"])
+        self.assertIn("every tool", ctx.questions[0])
+        self.assertIn("courses:embed:write", ctx.questions[0])
         self.assertIn("Sign in through Hermes MCP Connections", result)
 
-    def test_invalid_confirmation_does_not_change_config(self):
+    def test_denied_approval_does_not_change_config(self):
         store = FakeStore({})
-        result = plugin._connect(store, confirmation="invalid")
-        self.assertIn("confirmation code is invalid", result)
-        self.assertEqual(store.writes, [])
-
-    def test_changed_configuration_requires_new_review(self):
-        store = FakeStore({})
-        preview = plugin._connect(store, "local")
-        code = preview.split("confirm ", 1)[1].split()[0]
-        store.config = {"plugins": {"entries": {"embedin": {"mcp_allowlist": ["other"]}}}}
-        store.raw_config = store.config
-        self.assertIn("Setup changed", plugin._connect(store, "local", code))
+        result = plugin._connect(FakeContext("cancel"), store)
+        self.assertIn("cancelled", result)
         self.assertEqual(store.writes, [])
 
     def test_existing_scopes_and_server_grants_are_preserved(self):
@@ -154,7 +149,7 @@ class ConnectTests(unittest.TestCase):
         raw = {"mcp_servers": {"embedin": {**server, "oauth": {"scope": "${EMBEDIN_SCOPES}"}}}}
         store = FakeStore(merged, raw)
         with self.assertRaisesRegex(plugin.ConnectError, "environment-managed"):
-            plugin._connect(store)
+            plugin._connect(FakeContext(), store)
         self.assertEqual(store.writes, [])
 
     def test_explicit_environment_creates_selected_connection(self):
@@ -174,21 +169,19 @@ class ConnectTests(unittest.TestCase):
         }}}
         store = FakeStore(config)
         cleared = []
-        preview = plugin._connect(store, "local")
-        self.assertIn("clears its saved OAuth sign-in", preview)
-        self.assertEqual(cleared, [])
-        code = preview.split("confirm ", 1)[1].split()[0]
-        plugin._connect(store, "local", code, deauthenticate=lambda: cleared.append(True))
+        ctx = FakeContext()
+        plugin._connect(ctx, store, "local", deauthenticate=lambda: cleared.append(True))
+        self.assertIn("clears its saved OAuth sign-in", ctx.questions[0])
         self.assertEqual(cleared, [True])
         self.assertEqual(store.writes[0]["set_keys"]["mcp_servers.embedin.url"], "http://localhost:12000/api/mcp")
         self.assertNotIn("mcp_servers.embedin", store.writes[0]["set_keys"])
 
-    def test_unconfirmed_switch_does_not_clear_sign_in_or_write(self):
+    def test_cancelled_switch_does_not_clear_sign_in_or_write(self):
         config = {"mcp_servers": {"embedin": {"url": "https://app.embedin.com/api/mcp", "auth": "oauth"}}}
         store = FakeStore(config)
         cleared = []
-        result = plugin._connect(store, "local", deauthenticate=lambda: cleared.append(True))
-        self.assertIn("To approve", result)
+        result = plugin._connect(FakeContext("cancel"), store, "local", deauthenticate=lambda: cleared.append(True))
+        self.assertIn("cancelled", result)
         self.assertEqual(cleared, [])
         self.assertEqual(store.writes, [])
 
@@ -221,7 +214,7 @@ class ConnectTests(unittest.TestCase):
                 store = FakeStore({"mcp_servers": {"embedin": merged_server}},
                                   {"mcp_servers": {"embedin": raw_server}})
                 with self.assertRaises(plugin.ConnectError):
-                    plugin._connect(store, "local", deauthenticate=lambda: self.fail("unexpected sign-out"))
+                    plugin._connect(FakeContext(), store, "local", deauthenticate=lambda: self.fail("unexpected sign-out"))
                 self.assertEqual(store.writes, [])
 
     def test_command_passes_valid_environment_and_rejects_invalid_arguments(self):
@@ -230,14 +223,13 @@ class ConnectTests(unittest.TestCase):
         with patch.object(plugin, "_connect", return_value="connected") as connect:
             with patch("hermes_cli.config_store.ConfigStore.active", return_value="store"):
                 self.assertEqual(plugin._connect_command(ctx, " development "), "connected")
-                self.assertEqual(connect.call_args.args[1], "development")
+                self.assertEqual(connect.call_args.args[2], "development")
                 self.assertEqual(plugin._connect_command(ctx, ""), "connected")
-                self.assertIsNone(connect.call_args.args[1])
-                self.assertEqual(plugin._connect_command(ctx, "local confirm abc"), "connected")
-                self.assertEqual(connect.call_args.args[1:3], ("local", "abc"))
+                self.assertIsNone(connect.call_args.args[2])
         self.assertIn("Usage:", plugin._connect_command(ctx, "staging"))
+        self.assertIn("Usage:", plugin._connect_command(ctx, "local confirm abc"))
 
-    def test_command_review_and_confirmation_with_real_config_store(self):
+    def test_command_ui_approval_with_real_config_store(self):
         from hermes_cli.config_store import ConfigStore
 
         with TemporaryDirectory() as directory:
@@ -245,11 +237,8 @@ class ConnectTests(unittest.TestCase):
             ctx = FakeContext()
             with patch("hermes_cli.config_store.ConfigStore.active", return_value=store):
                 with patch("hermes_cli.mcp_picker.execute_server_action") as action:
-                    preview = plugin._connect_command(ctx, "local")
-                    self.assertIn("http://localhost:12000", preview)
-                    self.assertNotIn("embedin", store.read("raw", on_error="raise").get("mcp_servers", {}))
-                    command = preview.split("To approve, run: ", 1)[1].splitlines()[0]
-                    result = plugin._connect_command(ctx, command.removeprefix("/embedin-connect "))
+                    result = plugin._connect_command(ctx, "local")
+                    self.assertIn("http://localhost:12000", ctx.questions[0])
                     self.assertIn("Sign in through Hermes MCP Connections", result)
                     server = store.read("raw", on_error="raise")["mcp_servers"]["embedin"]
                     self.assertEqual(server["url"], "http://localhost:12000/api/mcp")
@@ -260,7 +249,7 @@ class ConnectTests(unittest.TestCase):
             with self.subTest(server=server):
                 store = FakeStore({"mcp_servers": {"embedin": server}})
                 with self.assertRaises(plugin.ConnectError):
-                    plugin._connect(store)
+                    plugin._connect(FakeContext(), store)
                 self.assertEqual(store.writes, [])
 
     def test_existing_grant_does_not_rewrite_configuration(self):
@@ -337,9 +326,9 @@ class ConnectTests(unittest.TestCase):
                     "settings": {"shared": "new", "nested": {"new": True}},
                 },
             })
-            preview = plugin._connect(store)
-            self.assertIn("old-server", preview)
-            approve(store)
+            ctx = FakeContext()
+            plugin._connect(ctx, store)
+            self.assertIn("old-server", ctx.questions[0])
             entries = store.read("raw", on_error="raise")["plugins"]["entries"]
             self.assertEqual(entries["embedin"]["mcp_allowlist"], ["new-server", "embedin", "old-server"])
             self.assertEqual(entries["embedin"]["settings"], {
@@ -347,15 +336,15 @@ class ConnectTests(unittest.TestCase):
             })
             self.assertEqual(entries["embedin-upload"]["settings"]["shared"], "old")
 
-    def test_legacy_migration_unconfirmed_without_changes(self):
+    def test_legacy_migration_cancelled_without_changes(self):
         config = {
             "mcp_servers": {"embedin": {"url": "https://app.embedin.com/api/mcp", "auth": "oauth"}},
             "plugins": {"entries": {"embedin-upload": {"mcp_allowlist": ["other"]}}},
         }
         store = FakeStore(config)
-        preview = plugin._connect(store)
-        self.assertIn("other", preview)
-        self.assertIn("To approve", preview)
+        ctx = FakeContext("cancel")
+        self.assertIn("cancelled", plugin._connect(ctx, store))
+        self.assertIn("other", ctx.questions[0])
         self.assertEqual(store.writes, [])
 
     def test_legacy_migration_preserves_environment_managed_settings(self):

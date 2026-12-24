@@ -9,7 +9,7 @@ transcription.
 
 - An Embedin API deployment with the experimental MCP integration and the required MCP scopes enabled.
   The API changes accompanying this plugin must be deployed first; the MCP feature flag defaults to off.
-- Hermes Agent with native plugins and `ctx.call_mcp` (tested with v1.0.8).
+- Hermes Agent with native plugins, `ctx.call_mcp`, and interactive plugin choices (tested with v1.0.8).
 - `ffprobe` on the Hermes host for video duration validation.
 - Hermes and the selected local file must be on the same machine. The plugin supports MP4, MOV, WebM,
   JPG, PNG, WebP, GIF, and PDF; files must be nonempty and at most 1 GiB. Videos must be at most 30 minutes.
@@ -38,8 +38,7 @@ In a Hermes chat, choose **/embedin-connect** from the slash-command menu. If no
 `/embedin-connect development` or `/embedin-connect local` to select another environment.
 Without an argument, an existing connection is preserved. If an explicit environment switches
 an existing connection, approval clears its saved OAuth sign-in before updating the URL.
-Review the displayed permissions and run the exact confirmation command shown to grant access.
-If the configuration changes before confirmation, review it again. Then sign in through Hermes
+Review the displayed permissions and select **Allow** to grant access. Then sign in through Hermes
 MCP Connections and restart Hermes to load the connection. Environment-managed URLs and custom
 authentication settings must be updated manually. The
 development URL is `https://app-dev.embedin.com/api/mcp`; the matching API and frontend changes

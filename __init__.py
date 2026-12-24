@@ -2,7 +2,6 @@
 
 import base64
 import copy
-import hashlib
 import http.client
 import json
 import math
@@ -68,7 +67,7 @@ def _allowlist(entry):
     return value
 
 
-def _connect(store, environment=None, confirmation=None, deauthenticate=None):
+def _connect(ctx, store, environment=None, deauthenticate=None):
     version = store.cas_version()
     config = store.read("merged", on_error="raise", backup=False)
     raw_config = store.read("raw", on_error="raise", backup=False)
@@ -160,17 +159,13 @@ def _connect(store, environment=None, confirmation=None, deauthenticate=None):
         " This switches the existing connection and clears its saved OAuth sign-in."
         if switching else ""
     )
-    review = (
+    approval = ctx.ask_choice(
         f"Allow the Embedin plugin to access every tool exposed by the Embedin MCP server at "
-        f"{parsed.scheme}://{host}?{requested_scopes}{migration_note}{switch_note}"
+        f"{parsed.scheme}://{host}?{requested_scopes}{migration_note}{switch_note}",
+        [{"value": "allow", "label": "Allow"}, {"value": "cancel", "label": "Cancel"}],
     )
-    plan = repr((version, environment, server, changes, allowlist, legacy_allowlist)).encode("utf-8")
-    review_code = hashlib.sha256(plan).hexdigest()[:16]
-    command = "/embedin-connect" + (f" {environment}" if environment else "")
-    if confirmation is None:
-        return f"{review}\n\nTo approve, run: {command} confirm {review_code}\nOtherwise, do nothing."
-    if confirmation != review_code:
-        return f"Setup changed or the confirmation code is invalid. Run {command} again to review it."
+    if approval != "allow":
+        return "Embedin connection setup cancelled; nothing was changed."
     if switching:
         if deauthenticate is None:
             raise ConnectError("Cannot clear the existing OAuth sign-in; no settings were changed.")
@@ -186,11 +181,9 @@ def _connect(store, environment=None, confirmation=None, deauthenticate=None):
 
 
 def _connect_command(ctx, raw_args):
-    args = raw_args.strip().lower().split()
-    environment = args.pop(0) if args and args[0] in _ENVIRONMENT_URLS else None
-    if args and (len(args) != 2 or args[0] != "confirm"):
-        return "Usage: /embedin-connect [production|development|local] [confirm CODE]"
-    confirmation = args[1] if args else None
+    environment = raw_args.strip().lower()
+    if environment and environment not in _ENVIRONMENT_URLS:
+        return "Usage: /embedin-connect [production|development|local]"
     if ctx.plugin_id != "embedin":
         return "Install and enable this plugin as 'embedin', then restart Hermes and run /embedin-connect again."
     try:
@@ -207,7 +200,7 @@ def _connect_command(ctx, raw_args):
         execute_server_action("embedin", "deauthenticate")
 
     try:
-        return _connect(ConfigStore.active(), environment, confirmation, deauthenticate=clear_sign_in)
+        return _connect(ctx, ConfigStore.active(), environment or None, deauthenticate=clear_sign_in)
     except ConfigVersionConflictError:
         return ("The previous sign-in may have been cleared. " if cleared_sign_in else "") + \
             "Hermes configuration changed during setup. Run /embedin-connect again."
