@@ -7,7 +7,7 @@ transcription.
 
 ## Requirements
 
-- An Embedin API deployment with the experimental MCP integration and `media:upload` scope enabled.
+- An Embedin API deployment with the experimental MCP integration and the required MCP scopes enabled.
   The API changes accompanying this plugin must be deployed first; the MCP feature flag defaults to off.
 - Hermes Agent with native plugins and `ctx.call_mcp` support (tested with the v1.0.8 plugin validator).
 - `ffprobe` on the Hermes host for video duration validation.
@@ -30,10 +30,10 @@ In the Hermes profile's `config.yaml`, configure the Embedin MCP server and gran
 ```yaml
 mcp_servers:
   embedin:
-    url: https://app.embedin.com/api/mcp
+    url: https://app-dev.embedin.com/api/mcp
     auth: oauth
     oauth:
-      scope: media:upload
+      scope: media:read media:upload transcripts:read courses:read courses:published:create courses:embed:write
 plugins:
   enabled:
     - embedin-upload
@@ -45,7 +45,7 @@ plugins:
 
 This production URL requires the matching API and frontend proxy changes to be deployed and MCP enabled;
 it has not yet been verified in production. For another deployment, use its app origin and `/api/mcp`. Then run
-`hermes mcp login embedin` and approve the upload permission in Embedin. If the connection already uses other scopes, include the scopes
+`hermes mcp login embedin` and approve the requested permissions in Embedin. If the connection already uses other scopes, include the scopes
 you still need and reconnect. Ensure the `begin_media_upload` and `finish_media_upload` MCP tools
 are enabled if you use a tool allowlist.
 
