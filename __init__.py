@@ -1,6 +1,7 @@
-"""Hermes upload tool using the user's Embedin MCP connection."""
+"""Embedin connection and upload tools for Hermes."""
 
 import base64
+import copy
 import http.client
 import json
 import math
@@ -46,17 +47,54 @@ def _mapping(parent, key):
     return value
 
 
+def _merge_missing(target, source):
+    for key, value in source.items():
+        if key not in target:
+            target[key] = copy.deepcopy(value)
+        elif isinstance(target[key], dict) and isinstance(value, dict):
+            _merge_missing(target[key], value)
+
+
+def _allowlist(entry):
+    value = entry.get("mcp_allowlist", [])
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConnectError("The plugin's existing MCP allowlist must be a list of server names.")
+    return value
+
+
 def _connect(ctx, store, authenticate):
     version = store.cas_version()
     config = store.read("merged", on_error="raise", backup=False)
     raw_config = store.read("raw", on_error="raise", backup=False)
     servers = _mapping(config, "mcp_servers")
-    entry = _mapping(_mapping(_mapping(config, "plugins"), "entries"), "embedin-upload")
-    allowlist = entry.get("mcp_allowlist", [])
-    if not isinstance(allowlist, list) or not all(isinstance(item, str) for item in allowlist):
-        raise ConnectError("The plugin's existing MCP allowlist must be a list of server names.")
+    entries = _mapping(_mapping(config, "plugins"), "entries")
+    raw_entries = _mapping(_mapping(raw_config, "plugins"), "entries")
+    entry = _mapping(entries, "embedin")
+    legacy_entry = _mapping(entries, "embedin-upload")
+    raw_entry = _mapping(raw_entries, "embedin")
+    raw_legacy_entry = _mapping(raw_entries, "embedin-upload")
+    allowlist = _allowlist(entry)
+    legacy_allowlist = _allowlist(legacy_entry)
 
     changes = {}
+    if raw_legacy_entry:
+        migrated_entry = copy.deepcopy(raw_entry)
+        _merge_missing(migrated_entry, raw_legacy_entry)
+        raw_allowlist = _allowlist(raw_entry)
+        raw_legacy_allowlist = _allowlist(raw_legacy_entry)
+        combined = list(raw_allowlist)
+        for item in raw_legacy_allowlist:
+            if item not in combined:
+                combined.append(item)
+        if "embedin" not in combined:
+            combined.append("embedin")
+        migrated_entry["mcp_allowlist"] = combined
+        if migrated_entry != raw_entry:
+            changes["plugins.entries.embedin"] = migrated_entry
+    elif "embedin" not in allowlist:
+        raw_allowlist = _allowlist(raw_entry) if "mcp_allowlist" in raw_entry else allowlist
+        changes["plugins.entries.embedin.mcp_allowlist"] = [*raw_allowlist, "embedin"]
+
     if "embedin" not in servers:
         environment = ctx.ask_choice("Choose the Embedin connection to use for uploads.", [
             {"value": "production", "label": "Production"},
@@ -96,9 +134,6 @@ def _connect(ctx, store, authenticate):
         if isinstance(raw_scope, str) and "${" in raw_scope:
             raise ConnectError("Update the environment-managed Embedin OAuth scope to include media:upload before connecting.")
         changes["mcp_servers.embedin.oauth.scope"] = " ".join([*scope.split(), "media:upload"])
-    if "embedin" not in allowlist:
-        changes["plugins.entries.embedin-upload.mcp_allowlist"] = [*allowlist, "embedin"]
-
     host = parsed.hostname
     if ":" in host:
         host = f"[{host}]"
@@ -111,9 +146,15 @@ def _connect(ctx, store, authenticate):
         if "mcp_servers.embedin.oauth.scope" in changes else
         " The existing requested scopes will not be changed."
     )
+    additional_grants = [name for name in legacy_allowlist if name != "embedin" and name not in allowlist]
+    migration_note = ""
+    if raw_legacy_entry:
+        migration_note = " Settings from the former embedin-upload plugin will also be copied."
+        if additional_grants:
+            migration_note += f" This also grants access to these previously allowed servers: {', '.join(additional_grants)}."
     approval = ctx.ask_choice(
-        f"Allow the upload plugin to access every tool exposed by the Embedin MCP server at "
-        f"{parsed.scheme}://{host}?{requested_scopes}",
+        f"Allow the Embedin plugin to access every tool exposed by the Embedin MCP server at "
+        f"{parsed.scheme}://{host}?{requested_scopes}{migration_note}",
         [{"value": "allow", "label": "Allow"}, {"value": "cancel", "label": "Cancel"}],
     )
     if approval != "allow":
@@ -141,6 +182,8 @@ def _connect(ctx, store, authenticate):
 def _connect_command(ctx, raw_args):
     if raw_args.strip():
         return "Run /embedin-connect without arguments."
+    if ctx.plugin_id != "embedin":
+        return "Install and enable this plugin as 'embedin', then restart Hermes and run /embedin-connect again."
     try:
         from hermes_cli.config_backend import ConfigVersionConflictError, ConfigWriteError
         from hermes_cli.config_store import ConfigStore
@@ -307,7 +350,7 @@ def register(ctx):
     ctx.register_command(
         "embedin-connect",
         handler=lambda args: _connect_command(ctx, args),
-        description="Connect the Embedin upload plugin to your MCP server.",
+        description="Connect Embedin to your MCP server.",
     )
 
     def handle_upload(params, **kwargs):
@@ -319,7 +362,7 @@ def register(ctx):
 
     ctx.register_tool(
         name="embedin_upload_file",
-        toolset="embedin-upload",
+        toolset="embedin",
         schema={
             "name": "embedin_upload_file",
             "description": (

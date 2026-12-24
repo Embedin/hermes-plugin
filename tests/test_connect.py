@@ -49,7 +49,7 @@ class ConnectTests(unittest.TestCase):
             "auth": "oauth",
             "oauth": {"scope": "media:read media:upload transcripts:read courses:read courses:published:create courses:embed:write"},
         })
-        self.assertEqual(changes["set_keys"]["plugins.entries.embedin-upload.mcp_allowlist"], ["embedin"])
+        self.assertEqual(changes["set_keys"]["plugins.entries.embedin.mcp_allowlist"], ["embedin"])
         self.assertIn("every tool", ctx.questions[1])
         self.assertIn("courses:embed:write", ctx.questions[1])
         self.assertEqual(logins, [True])
@@ -74,13 +74,13 @@ class ConnectTests(unittest.TestCase):
                     "oauth": {"scope": "media:read courses:read"},
                 },
             },
-            "plugins": {"entries": {"embedin-upload": {"mcp_allowlist": ["other"]}}},
+            "plugins": {"entries": {"embedin": {"mcp_allowlist": ["other"]}}},
         }
         store = FakeStore(config)
         result = plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"))
         changes = store.writes[0]["set_keys"]
         self.assertEqual(changes["mcp_servers.embedin.oauth.scope"], "media:read courses:read media:upload")
-        self.assertEqual(changes["plugins.entries.embedin-upload.mcp_allowlist"], ["other", "embedin"])
+        self.assertEqual(changes["plugins.entries.embedin.mcp_allowlist"], ["other", "embedin"])
         self.assertNotIn("mcp_servers.embedin", changes)
         self.assertIn("Sign in", result)
 
@@ -123,7 +123,7 @@ class ConnectTests(unittest.TestCase):
                 "auth": "oauth",
                 "oauth": {"scope": "media:read media:upload"},
             }},
-            "plugins": {"entries": {"embedin-upload": {"mcp_allowlist": ["other", "embedin"]}}},
+            "plugins": {"entries": {"embedin": {"mcp_allowlist": ["other", "embedin"]}}},
         }
         store = FakeStore(config)
         plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"))
@@ -140,14 +140,14 @@ class ConnectTests(unittest.TestCase):
                     "auth": "oauth",
                     "oauth": {"scope": "courses:read"},
                 },
-                "plugins.entries.embedin-upload.mcp_allowlist": ["other"],
-                "plugins.entries.embedin-upload.settings.example": "preserve",
+                "plugins.entries.embedin.mcp_allowlist": ["other"],
+                "plugins.entries.embedin.settings.example": "preserve",
             })
             plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"))
             config = store.read("raw", on_error="raise")
             self.assertEqual(config["mcp_servers"]["embedin"]["oauth"]["scope"], "courses:read media:upload")
-            self.assertEqual(config["plugins"]["entries"]["embedin-upload"]["mcp_allowlist"], ["other", "embedin"])
-            self.assertEqual(config["plugins"]["entries"]["embedin-upload"]["settings"]["example"], "preserve")
+            self.assertEqual(config["plugins"]["entries"]["embedin"]["mcp_allowlist"], ["other", "embedin"])
+            self.assertEqual(config["plugins"]["entries"]["embedin"]["settings"]["example"], "preserve")
 
     def test_real_config_store_creates_new_connection(self):
         from hermes_cli.config_store import ConfigStore
@@ -157,4 +157,66 @@ class ConnectTests(unittest.TestCase):
             plugin._connect(FakeContext("development", "allow", "later"), store, lambda: self.fail("unexpected sign-in"))
             config = store.read("raw", on_error="raise")
             self.assertEqual(config["mcp_servers"]["embedin"]["oauth"]["scope"], " ".join(plugin._SCOPES))
-            self.assertEqual(config["plugins"]["entries"]["embedin-upload"]["mcp_allowlist"], ["embedin"])
+            self.assertEqual(config["plugins"]["entries"]["embedin"]["mcp_allowlist"], ["embedin"])
+
+    def test_legacy_settings_and_grants_are_merged_after_consent(self):
+        from hermes_cli.config_store import ConfigStore
+
+        with TemporaryDirectory() as directory:
+            store = ConfigStore.for_home(directory)
+            store.patch_keys(set_keys={
+                "mcp_servers.embedin": {"url": "https://app.embedin.com/api/mcp", "auth": "oauth"},
+                "plugins.entries.embedin-upload": {
+                    "mcp_allowlist": ["embedin", "old-server"],
+                    "settings": {"shared": "old", "nested": {"old": True}},
+                },
+                "plugins.entries.embedin": {
+                    "mcp_allowlist": ["new-server"],
+                    "settings": {"shared": "new", "nested": {"new": True}},
+                },
+            })
+            ctx = FakeContext("allow", "later")
+            plugin._connect(ctx, store, lambda: self.fail("unexpected sign-in"))
+            entries = store.read("raw", on_error="raise")["plugins"]["entries"]
+            self.assertEqual(entries["embedin"]["mcp_allowlist"], ["new-server", "embedin", "old-server"])
+            self.assertEqual(entries["embedin"]["settings"], {
+                "shared": "new", "nested": {"old": True, "new": True},
+            })
+            self.assertEqual(entries["embedin-upload"]["settings"]["shared"], "old")
+            self.assertIn("old-server", ctx.questions[0])
+
+    def test_legacy_migration_cancelled_without_changes(self):
+        config = {
+            "mcp_servers": {"embedin": {"url": "https://app.embedin.com/api/mcp", "auth": "oauth"}},
+            "plugins": {"entries": {"embedin-upload": {"mcp_allowlist": ["other"]}}},
+        }
+        store = FakeStore(config)
+        ctx = FakeContext("cancel")
+        self.assertIn("cancelled", plugin._connect(ctx, store, lambda: self.fail("unexpected sign-in")))
+        self.assertIn("other", ctx.questions[0])
+        self.assertEqual(store.writes, [])
+
+    def test_legacy_migration_preserves_environment_managed_settings(self):
+        server = {"url": "https://app.embedin.com/api/mcp", "auth": "oauth"}
+        merged = {
+            "mcp_servers": {"embedin": server},
+            "plugins": {"entries": {"embedin-upload": {
+                "mcp_allowlist": ["other"], "settings": {"value": "resolved"},
+            }}},
+        }
+        raw = {
+            "mcp_servers": {"embedin": server},
+            "plugins": {"entries": {"embedin-upload": {
+                "mcp_allowlist": ["${SERVER_NAME}"], "settings": {"value": "${SETTING}"},
+            }}},
+        }
+        store = FakeStore(merged, raw)
+        plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"))
+        migrated = store.writes[0]["set_keys"]["plugins.entries.embedin"]
+        self.assertEqual(migrated["mcp_allowlist"], ["${SERVER_NAME}", "embedin"])
+        self.assertEqual(migrated["settings"]["value"], "${SETTING}")
+
+    def test_old_installation_directory_requires_rename(self):
+        ctx = FakeContext()
+        ctx.plugin_id = "embedin-upload"
+        self.assertIn("Install and enable", plugin._connect_command(ctx, ""))

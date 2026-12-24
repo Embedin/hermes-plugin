@@ -1,4 +1,4 @@
-# Embedin upload plugin
+# Embedin plugin
 
 Upload a user-selected local video, image, or PDF to your Embedin media library from Hermes.
 Video is sent to Bunny Stream and remains processing until encoding finishes. Images and PDFs
@@ -22,8 +22,16 @@ Install this repository as a Hermes plugin, enable it, and restart Hermes. For a
 
 ```sh
 hermes plugins install Embedin/hermes-plugin
-hermes plugins enable embedin-upload
+hermes plugins enable embedin
 ```
+
+For local development, link this repository as `~/.hermes/plugins/embedin`; the directory name
+must be `embedin` because Hermes uses it as the plugin ID.
+
+If upgrading from `embedin-upload`, disable the old plugin, install or link the new plugin under
+`embedin`, enable it, and restart Hermes. During `/embedin-connect`, review and approve copying
+the old settings and MCP server grants to the new ID. Existing `embedin` settings take precedence;
+the old settings remain untouched. Do not enable both versions at once.
 
 In a Hermes chat, choose **/embedin-connect** from the slash-command menu. If no server named
 `embedin` exists, choose production, development, or local. Review the server and select **Allow**
