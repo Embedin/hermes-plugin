@@ -64,6 +64,12 @@ Confirm the exact file when asked. The plugin can read local files accessible to
 only install it in a trusted environment. MCP upload credentials are temporary but sensitive; do not
 share tool responses containing them. File contents are sent to Embedin's configured storage providers.
 
+## Media and course management
+
+The plugin includes the `embedin:embedin` skill for uploading and listing media and creating courses.
+It requires the Embedin MCP connection and the tools and scopes needed for the requested operation.
+Course publication still requires your approval.
+
 ## Course websites
 
 The plugin includes the `embedin:course-website` skill. Ask Hermes, for example: "Create a landing

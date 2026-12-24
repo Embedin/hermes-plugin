@@ -346,6 +346,11 @@ def _upload(ctx, path):
 
 def register(ctx):
     ctx.register_skill(
+        "embedin",
+        Path(__file__).parent / "skills" / "embedin" / "SKILL.md",
+        description="Manage Embedin media and courses.",
+    )
+    ctx.register_skill(
         "course-website",
         Path(__file__).parent / "skills" / "course-website" / "SKILL.md",
         description="Create a website or landing page with an existing Embedin course embedded.",

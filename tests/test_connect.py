@@ -38,7 +38,7 @@ class FakeContext:
 
 
 class ConnectTests(unittest.TestCase):
-    def test_website_skill_is_discoverable_from_plugin(self):
+    def test_skills_are_discoverable_from_plugin(self):
         from hermes_cli.plugins import PluginManager
         from hermes_cli.plugins_manifest import PluginManifest
 
@@ -50,10 +50,15 @@ class ConnectTests(unittest.TestCase):
             )
             try:
                 manager._load_plugin(manifest)
-                skill = manager.find_plugin_skill("embedin:course-website")
-                self.assertIsNotNone(skill)
-                self.assertTrue(skill.is_file())
-                self.assertIn("configure_course_website", skill.read_text())
+                for name, tool in (
+                    ("embedin:embedin", "embedin_upload_file"),
+                    ("embedin:course-website", "configure_course_website"),
+                ):
+                    with self.subTest(skill=name):
+                        skill = manager.find_plugin_skill(name)
+                        self.assertIsNotNone(skill)
+                        self.assertTrue(skill.is_file())
+                        self.assertIn(tool, skill.read_text())
             finally:
                 manager.unload()
 
