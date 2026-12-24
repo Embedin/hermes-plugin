@@ -25,10 +25,136 @@ _TYPES = {
 _LIMIT = 1024 * 1024 * 1024
 _BUNNY = "video.bunnycdn.com"
 _CHUNK = 8 * 1024 * 1024
+_SCOPES = (
+    "media:read", "media:upload", "transcripts:read", "courses:read",
+    "courses:published:create", "courses:embed:write",
+)
 
 
 class UploadError(Exception):
     pass
+
+
+class ConnectError(Exception):
+    pass
+
+
+def _mapping(parent, key):
+    value = parent.get(key, {})
+    if not isinstance(value, dict):
+        raise ConnectError(f"Hermes configuration '{key}' must be a mapping.")
+    return value
+
+
+def _connect(ctx, store, authenticate):
+    version = store.cas_version()
+    config = store.read("merged", on_error="raise", backup=False)
+    raw_config = store.read("raw", on_error="raise", backup=False)
+    servers = _mapping(config, "mcp_servers")
+    entry = _mapping(_mapping(_mapping(config, "plugins"), "entries"), "embedin-upload")
+    allowlist = entry.get("mcp_allowlist", [])
+    if not isinstance(allowlist, list) or not all(isinstance(item, str) for item in allowlist):
+        raise ConnectError("The plugin's existing MCP allowlist must be a list of server names.")
+
+    changes = {}
+    if "embedin" not in servers:
+        environment = ctx.ask_choice("Choose the Embedin connection to use for uploads.", [
+            {"value": "production", "label": "Production"},
+            {"value": "development", "label": "Development"},
+            {"value": "local", "label": "Local"},
+            {"value": "cancel", "label": "Cancel"},
+        ])
+        urls = {
+            "production": "https://app.embedin.com/api/mcp",
+            "development": "https://app-dev.embedin.com/api/mcp",
+            "local": "http://localhost:12000/api/mcp",
+        }
+        if environment not in urls:
+            return "Embedin connection setup cancelled; nothing was changed."
+        server = {"url": urls[environment], "auth": "oauth", "oauth": {"scope": " ".join(_SCOPES)}}
+        changes["mcp_servers.embedin"] = server
+    else:
+        server = servers["embedin"]
+        if not isinstance(server, dict):
+            raise ConnectError("The existing 'embedin' MCP connection must be a mapping.")
+
+    url = server.get("url")
+    parsed = urlsplit(url) if isinstance(url, str) else None
+    if not parsed or not parsed.hostname or parsed.username or parsed.password or parsed.scheme not in ("http", "https"):
+        raise ConnectError("Configure a valid Embedin MCP URL without credentials in Hermes Connections.")
+    if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise ConnectError("The Embedin MCP connection must use HTTPS except on localhost.")
+    if server.get("auth") != "oauth":
+        raise ConnectError("Configure the existing Embedin MCP connection to use OAuth in Hermes Connections.")
+    oauth = _mapping(server, "oauth")
+    scope = oauth.get("scope")
+    if scope is not None and not isinstance(scope, str):
+        raise ConnectError("The existing Embedin OAuth scope must be a space-separated string.")
+    if isinstance(scope, str) and "media:upload" not in scope.split():
+        raw_server = _mapping(_mapping(raw_config, "mcp_servers"), "embedin")
+        raw_scope = _mapping(raw_server, "oauth").get("scope")
+        if isinstance(raw_scope, str) and "${" in raw_scope:
+            raise ConnectError("Update the environment-managed Embedin OAuth scope to include media:upload before connecting.")
+        changes["mcp_servers.embedin.oauth.scope"] = " ".join([*scope.split(), "media:upload"])
+    if "embedin" not in allowlist:
+        changes["plugins.entries.embedin-upload.mcp_allowlist"] = [*allowlist, "embedin"]
+
+    host = parsed.hostname
+    if ":" in host:
+        host = f"[{host}]"
+    if parsed.port:
+        host = f"{host}:{parsed.port}"
+    requested_scopes = (
+        f" The new connection requests: {', '.join(_SCOPES)}."
+        if "mcp_servers.embedin" in changes else
+        " Setup adds media:upload to the existing requested scopes."
+        if "mcp_servers.embedin.oauth.scope" in changes else
+        " The existing requested scopes will not be changed."
+    )
+    approval = ctx.ask_choice(
+        f"Allow the upload plugin to access every tool exposed by the Embedin MCP server at "
+        f"{parsed.scheme}://{host}?{requested_scopes}",
+        [{"value": "allow", "label": "Allow"}, {"value": "cancel", "label": "Cancel"}],
+    )
+    if approval != "allow":
+        return "Embedin connection setup cancelled; nothing was changed."
+    if changes:
+        store.patch_keys(set_keys=changes, expected_version=version)
+
+    scope_note = (
+        " This existing connection has no explicit OAuth scope; ensure it grants media:upload."
+        if scope is None else ""
+    )
+    sign_in = ctx.ask_choice(
+        "Sign in to Embedin now? Reconnecting replaces the current OAuth login.",
+        [{"value": "signin", "label": "Sign in"}, {"value": "later", "label": "Later"}],
+    )
+    if sign_in != "signin":
+        return "Plugin access saved. Sign in through Hermes MCP Connections, then restart Hermes." + scope_note
+    try:
+        authenticate()
+    except (RuntimeError, ValueError, OSError):
+        return "Plugin access saved, but sign-in did not complete. Retry in Hermes MCP Connections, then restart Hermes." + scope_note
+    return "Plugin access saved and Embedin sign-in completed. Restart Hermes to load the connection." + scope_note
+
+
+def _connect_command(ctx, raw_args):
+    if raw_args.strip():
+        return "Run /embedin-connect without arguments."
+    try:
+        from hermes_cli.config_backend import ConfigVersionConflictError, ConfigWriteError
+        from hermes_cli.config_store import ConfigStore
+        from hermes_cli.mcp_picker import execute_server_action
+    except ImportError:
+        return "This Hermes version does not support the Embedin setup flow. Update Hermes and try again."
+    try:
+        return _connect(ctx, ConfigStore.active(), lambda: execute_server_action("embedin", "authenticate"))
+    except ConfigVersionConflictError:
+        return "Hermes configuration changed during setup. Run /embedin-connect again."
+    except (ConnectError, ConfigWriteError, OSError, ValueError) as exc:
+        if isinstance(exc, ConnectError):
+            return str(exc)
+        return "Could not update Hermes configuration. Check the active profile and try again."
 
 
 def _call(ctx, tool, arguments):
@@ -178,6 +304,12 @@ def _upload(ctx, path):
 
 
 def register(ctx):
+    ctx.register_command(
+        "embedin-connect",
+        handler=lambda args: _connect_command(ctx, args),
+        description="Connect the Embedin upload plugin to your MCP server.",
+    )
+
     def handle_upload(params, **kwargs):
         del kwargs
         try:

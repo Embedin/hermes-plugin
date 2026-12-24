@@ -1,0 +1,160 @@
+import copy
+import importlib.util
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+
+spec = importlib.util.spec_from_file_location("embedin_plugin", Path(__file__).parents[1] / "__init__.py")
+plugin = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(plugin)
+
+
+class FakeStore:
+    def __init__(self, config, raw_config=None):
+        self.config = config
+        self.raw_config = config if raw_config is None else raw_config
+        self.writes = []
+
+    def cas_version(self):
+        return "version"
+
+    def read(self, layer, **kwargs):
+        return copy.deepcopy(self.raw_config if layer == "raw" else self.config)
+
+    def patch_keys(self, **kwargs):
+        self.writes.append(kwargs)
+
+
+class FakeContext:
+    def __init__(self, *choices):
+        self.choices = iter(choices)
+        self.questions = []
+
+    def ask_choice(self, question, choices):
+        self.questions.append(question)
+        return next(self.choices)
+
+
+class ConnectTests(unittest.TestCase):
+    def test_new_connection_requires_consent_and_can_sign_in(self):
+        store = FakeStore({})
+        ctx = FakeContext("development", "allow", "signin")
+        logins = []
+        result = plugin._connect(ctx, store, lambda: logins.append(True))
+        changes = store.writes[0]
+        self.assertEqual(changes["expected_version"], "version")
+        self.assertEqual(changes["set_keys"]["mcp_servers.embedin"], {
+            "url": "https://app-dev.embedin.com/api/mcp",
+            "auth": "oauth",
+            "oauth": {"scope": "media:read media:upload transcripts:read courses:read courses:published:create courses:embed:write"},
+        })
+        self.assertEqual(changes["set_keys"]["plugins.entries.embedin-upload.mcp_allowlist"], ["embedin"])
+        self.assertIn("every tool", ctx.questions[1])
+        self.assertIn("courses:embed:write", ctx.questions[1])
+        self.assertEqual(logins, [True])
+        self.assertIn("sign-in completed", result)
+        self.assertIn("Restart Hermes", result)
+
+    def test_cancel_does_not_change_config_or_sign_in(self):
+        store = FakeStore({})
+        ctx = FakeContext("production", "cancel")
+        logins = []
+        result = plugin._connect(ctx, store, lambda: logins.append(True))
+        self.assertIn("cancelled", result)
+        self.assertEqual(store.writes, [])
+        self.assertEqual(logins, [])
+
+    def test_existing_scopes_and_server_grants_are_preserved(self):
+        config = {
+            "mcp_servers": {
+                "embedin": {
+                    "url": "http://localhost:12000/api/mcp",
+                    "auth": "oauth",
+                    "oauth": {"scope": "media:read courses:read"},
+                },
+            },
+            "plugins": {"entries": {"embedin-upload": {"mcp_allowlist": ["other"]}}},
+        }
+        store = FakeStore(config)
+        result = plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"))
+        changes = store.writes[0]["set_keys"]
+        self.assertEqual(changes["mcp_servers.embedin.oauth.scope"], "media:read courses:read media:upload")
+        self.assertEqual(changes["plugins.entries.embedin-upload.mcp_allowlist"], ["other", "embedin"])
+        self.assertNotIn("mcp_servers.embedin", changes)
+        self.assertIn("Sign in", result)
+
+    def test_unspecified_scope_is_not_replaced(self):
+        store = FakeStore({"mcp_servers": {"embedin": {"url": "https://app.embedin.com/api/mcp", "auth": "oauth"}}})
+        result = plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"))
+        self.assertNotIn("mcp_servers.embedin.oauth.scope", store.writes[0]["set_keys"])
+        self.assertIn("no explicit OAuth scope", result)
+
+    def test_environment_managed_scope_is_not_overwritten(self):
+        server = {"url": "https://app.embedin.com/api/mcp", "auth": "oauth"}
+        merged = {"mcp_servers": {"embedin": {**server, "oauth": {"scope": "courses:read"}}}}
+        raw = {"mcp_servers": {"embedin": {**server, "oauth": {"scope": "${EMBEDIN_SCOPES}"}}}}
+        store = FakeStore(merged, raw)
+        with self.assertRaisesRegex(plugin.ConnectError, "environment-managed"):
+            plugin._connect(FakeContext(), store, lambda: None)
+        self.assertEqual(store.writes, [])
+
+    def test_missing_choice_and_authentication_failure_are_explicit(self):
+        store = FakeStore({})
+        self.assertIn("cancelled", plugin._connect(FakeContext(None), store, lambda: None))
+        self.assertEqual(store.writes, [])
+        def fail_login():
+            raise RuntimeError("login failed")
+        result = plugin._connect(FakeContext("local", "allow", "signin"), store, fail_login)
+        self.assertIn("sign-in did not complete", result)
+
+    def test_untrusted_or_invalid_server_is_not_granted(self):
+        for server in (None, {"url": "http://remote.example/api/mcp", "auth": "oauth"}):
+            with self.subTest(server=server):
+                store = FakeStore({"mcp_servers": {"embedin": server}})
+                with self.assertRaises(plugin.ConnectError):
+                    plugin._connect(FakeContext(), store, lambda: None)
+                self.assertEqual(store.writes, [])
+
+    def test_existing_grant_does_not_rewrite_configuration(self):
+        config = {
+            "mcp_servers": {"embedin": {
+                "url": "https://app.embedin.com/api/mcp",
+                "auth": "oauth",
+                "oauth": {"scope": "media:read media:upload"},
+            }},
+            "plugins": {"entries": {"embedin-upload": {"mcp_allowlist": ["other", "embedin"]}}},
+        }
+        store = FakeStore(config)
+        plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"))
+        self.assertEqual(store.writes, [])
+
+    def test_real_config_store_preserves_existing_settings(self):
+        from hermes_cli.config_store import ConfigStore
+
+        with TemporaryDirectory() as directory:
+            store = ConfigStore.for_home(directory)
+            store.patch_keys(set_keys={
+                "mcp_servers.embedin": {
+                    "url": "https://app-dev.embedin.com/api/mcp",
+                    "auth": "oauth",
+                    "oauth": {"scope": "courses:read"},
+                },
+                "plugins.entries.embedin-upload.mcp_allowlist": ["other"],
+                "plugins.entries.embedin-upload.settings.example": "preserve",
+            })
+            plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"))
+            config = store.read("raw", on_error="raise")
+            self.assertEqual(config["mcp_servers"]["embedin"]["oauth"]["scope"], "courses:read media:upload")
+            self.assertEqual(config["plugins"]["entries"]["embedin-upload"]["mcp_allowlist"], ["other", "embedin"])
+            self.assertEqual(config["plugins"]["entries"]["embedin-upload"]["settings"]["example"], "preserve")
+
+    def test_real_config_store_creates_new_connection(self):
+        from hermes_cli.config_store import ConfigStore
+
+        with TemporaryDirectory() as directory:
+            store = ConfigStore.for_home(directory)
+            plugin._connect(FakeContext("development", "allow", "later"), store, lambda: self.fail("unexpected sign-in"))
+            config = store.read("raw", on_error="raise")
+            self.assertEqual(config["mcp_servers"]["embedin"]["oauth"]["scope"], " ".join(plugin._SCOPES))
+            self.assertEqual(config["plugins"]["entries"]["embedin-upload"]["mcp_allowlist"], ["embedin"])
