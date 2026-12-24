@@ -60,6 +60,22 @@ Confirm the exact file when asked. The plugin can read local files accessible to
 only install it in a trusted environment. MCP upload credentials are temporary but sensitive; do not
 share tool responses containing them. File contents are sent to Embedin's configured storage providers.
 
+## Course websites
+
+The plugin includes the `embedin:course-website` skill. Ask Hermes, for example: "Create a landing
+page and a separate course page for one of my Embedin courses." It will use the Embedin MCP connection
+and your chosen publishing service; here.now can be used when its skill is available.
+
+After this version is published to the Git repository, users can also install the skill separately:
+
+```sh
+hermes skills install https://raw.githubusercontent.com/Embedin/hermes-plugin/main/skills/course-website/SKILL.md
+```
+
+The standalone skill does not install the plugin or connect an account. Configure Embedin in Hermes
+Connections with `courses:read` and `courses:embed:write`, and install a publishing skill such as
+`here-now` separately. Restart Hermes after installation.
+
 Uploads that fail or time out can leave incomplete media records. Check the media library before
 retrying to avoid duplicates. Uploaded videos may take time to finish processing. Hermes logout removes
 local tokens, but account-level server-side connection revocation is not yet available. The MCP

@@ -38,6 +38,25 @@ class FakeContext:
 
 
 class ConnectTests(unittest.TestCase):
+    def test_website_skill_is_discoverable_from_plugin(self):
+        from hermes_cli.plugins import PluginManager
+        from hermes_cli.plugins_manifest import PluginManifest
+
+        with TemporaryDirectory() as directory:
+            manager = PluginManager(scope_key=directory)
+            manifest = PluginManifest(
+                name="embedin", key="embedin", source="user",
+                path=str(Path(__file__).parents[1]),
+            )
+            try:
+                manager._load_plugin(manifest)
+                skill = manager.find_plugin_skill("embedin:course-website")
+                self.assertIsNotNone(skill)
+                self.assertTrue(skill.is_file())
+                self.assertIn("configure_course_website", skill.read_text())
+            finally:
+                manager.unload()
+
     def test_plugin_toolset_does_not_shadow_mcp_server(self):
         from tools.registry import ToolRegistry
         from tools import toolsets
@@ -45,6 +64,9 @@ class ConnectTests(unittest.TestCase):
         registry = ToolRegistry()
 
         class RegistrationContext:
+            def register_skill(self, *args, **kwargs):
+                pass
+
             def register_command(self, *args, **kwargs):
                 pass
 

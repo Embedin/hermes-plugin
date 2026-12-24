@@ -347,6 +347,11 @@ def _upload(ctx, path):
 
 
 def register(ctx):
+    ctx.register_skill(
+        "course-website",
+        Path(__file__).parent / "skills" / "course-website" / "SKILL.md",
+        description="Create a website or landing page with an existing Embedin course embedded.",
+    )
     ctx.register_command(
         "embedin-connect",
         handler=lambda args: _connect_command(ctx, args),
