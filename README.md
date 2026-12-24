@@ -34,7 +34,11 @@ the old settings and MCP server grants to the new ID. Existing `embedin` setting
 the old settings remain untouched. Do not enable both versions at once.
 
 In a Hermes chat, choose **/embedin-connect** from the slash-command menu. If no server named
-`embedin` exists, choose production, development, or local. Review the server and select **Allow**
+`embedin` exists, the command creates a production connection by default. To use another environment
+for a new connection, enter `/embedin-connect development` or `/embedin-connect local` instead.
+An existing connection is preserved. To switch environments, run `hermes mcp logout embedin`,
+then use `hermes config edit` to update `mcp_servers.embedin.url` and run `/embedin-connect` to
+sign in again. Review the server and select **Allow**
 to grant the plugin access, then choose **Sign in** to authorize Embedin in your browser. Restart
 Hermes after signing in to load the connection. The
 development URL is `https://app-dev.embedin.com/api/mcp`; the matching API and frontend changes

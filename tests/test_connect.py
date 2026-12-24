@@ -87,26 +87,27 @@ class ConnectTests(unittest.TestCase):
 
     def test_new_connection_requires_consent_and_can_sign_in(self):
         store = FakeStore({})
-        ctx = FakeContext("development", "allow", "signin")
+        ctx = FakeContext("allow", "signin")
         logins = []
         result = plugin._connect(ctx, store, lambda: logins.append(True))
         changes = store.writes[0]
         self.assertEqual(changes["expected_version"], "version")
         self.assertEqual(changes["set_keys"]["mcp_servers.embedin"], {
-            "url": "https://app-dev.embedin.com/api/mcp",
+            "url": "https://app.embedin.com/api/mcp",
             "auth": "oauth",
             "oauth": {"scope": "media:read media:upload transcripts:read courses:read courses:published:create courses:embed:write"},
         })
         self.assertEqual(changes["set_keys"]["plugins.entries.embedin.mcp_allowlist"], ["embedin"])
-        self.assertIn("every tool", ctx.questions[1])
-        self.assertIn("courses:embed:write", ctx.questions[1])
+        self.assertIn("every tool", ctx.questions[0])
+        self.assertIn("courses:embed:write", ctx.questions[0])
+        self.assertEqual(len(ctx.questions), 2)
         self.assertEqual(logins, [True])
         self.assertIn("sign-in completed", result)
         self.assertIn("Restart Hermes", result)
 
     def test_cancel_does_not_change_config_or_sign_in(self):
         store = FakeStore({})
-        ctx = FakeContext("production", "cancel")
+        ctx = FakeContext("cancel")
         logins = []
         result = plugin._connect(ctx, store, lambda: logins.append(True))
         self.assertIn("cancelled", result)
@@ -153,8 +154,38 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(store.writes, [])
         def fail_login():
             raise RuntimeError("login failed")
-        result = plugin._connect(FakeContext("local", "allow", "signin"), store, fail_login)
+        result = plugin._connect(FakeContext("allow", "signin"), store, fail_login, "local")
         self.assertIn("sign-in did not complete", result)
+
+    def test_explicit_environment_creates_selected_connection(self):
+        for environment, url in (
+            ("development", "https://app-dev.embedin.com/api/mcp"),
+            ("local", "http://localhost:12000/api/mcp"),
+        ):
+            with self.subTest(environment=environment):
+                store = FakeStore({})
+                plugin._connect(FakeContext("allow", "later"), store, lambda: None, environment)
+                self.assertEqual(store.writes[0]["set_keys"]["mcp_servers.embedin"]["url"], url)
+
+    def test_explicit_environment_does_not_replace_existing_connection(self):
+        config = {"mcp_servers": {"embedin": {
+            "url": "https://app.embedin.com/api/mcp", "auth": "oauth",
+        }}}
+        store = FakeStore(config)
+        with self.assertRaisesRegex(plugin.ConnectError, "does not use development"):
+            plugin._connect(FakeContext(), store, lambda: None, "development")
+        self.assertEqual(store.writes, [])
+
+    def test_command_passes_valid_environment_and_rejects_invalid_arguments(self):
+        ctx = FakeContext()
+        ctx.plugin_id = "embedin"
+        with patch.object(plugin, "_connect", return_value="connected") as connect:
+            with patch("hermes_cli.config_store.ConfigStore.active", return_value="store"):
+                self.assertEqual(plugin._connect_command(ctx, " development "), "connected")
+                self.assertEqual(connect.call_args.args[3], "development")
+                self.assertEqual(plugin._connect_command(ctx, ""), "connected")
+                self.assertIsNone(connect.call_args.args[3])
+        self.assertIn("Usage:", plugin._connect_command(ctx, "staging"))
 
     def test_untrusted_or_invalid_server_is_not_granted(self):
         for server in (None, {"url": "http://remote.example/api/mcp", "auth": "oauth"}):
@@ -202,7 +233,7 @@ class ConnectTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             store = ConfigStore.for_home(directory)
-            plugin._connect(FakeContext("development", "allow", "later"), store, lambda: self.fail("unexpected sign-in"))
+            plugin._connect(FakeContext("allow", "later"), store, lambda: self.fail("unexpected sign-in"), "development")
             config = store.read("raw", on_error="raise")
             self.assertEqual(config["mcp_servers"]["embedin"]["oauth"]["scope"], " ".join(plugin._SCOPES))
             self.assertEqual(config["plugins"]["entries"]["embedin"]["mcp_allowlist"], ["embedin"])

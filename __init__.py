@@ -30,6 +30,11 @@ _SCOPES = (
     "media:read", "media:upload", "transcripts:read", "courses:read",
     "courses:published:create", "courses:embed:write",
 )
+_ENVIRONMENT_URLS = {
+    "production": "https://app.embedin.com/api/mcp",
+    "development": "https://app-dev.embedin.com/api/mcp",
+    "local": "http://localhost:12000/api/mcp",
+}
 
 
 class UploadError(Exception):
@@ -62,7 +67,7 @@ def _allowlist(entry):
     return value
 
 
-def _connect(ctx, store, authenticate):
+def _connect(ctx, store, authenticate, environment=None):
     version = store.cas_version()
     config = store.read("merged", on_error="raise", backup=False)
     raw_config = store.read("raw", on_error="raise", backup=False)
@@ -96,25 +101,17 @@ def _connect(ctx, store, authenticate):
         changes["plugins.entries.embedin.mcp_allowlist"] = [*raw_allowlist, "embedin"]
 
     if "embedin" not in servers:
-        environment = ctx.ask_choice("Choose the Embedin connection to use for uploads.", [
-            {"value": "production", "label": "Production"},
-            {"value": "development", "label": "Development"},
-            {"value": "local", "label": "Local"},
-            {"value": "cancel", "label": "Cancel"},
-        ])
-        urls = {
-            "production": "https://app.embedin.com/api/mcp",
-            "development": "https://app-dev.embedin.com/api/mcp",
-            "local": "http://localhost:12000/api/mcp",
-        }
-        if environment not in urls:
-            return "Embedin connection setup cancelled; nothing was changed."
-        server = {"url": urls[environment], "auth": "oauth", "oauth": {"scope": " ".join(_SCOPES)}}
+        server = {"url": _ENVIRONMENT_URLS[environment or "production"], "auth": "oauth", "oauth": {"scope": " ".join(_SCOPES)}}
         changes["mcp_servers.embedin"] = server
     else:
         server = servers["embedin"]
         if not isinstance(server, dict):
             raise ConnectError("The existing 'embedin' MCP connection must be a mapping.")
+        if environment and server.get("url") != _ENVIRONMENT_URLS[environment]:
+            raise ConnectError(
+                f"The existing Embedin connection does not use {environment}. "
+                "Update it with 'hermes config edit' before reconnecting; no settings were changed."
+            )
 
     url = server.get("url")
     parsed = urlsplit(url) if isinstance(url, str) else None
@@ -180,8 +177,9 @@ def _connect(ctx, store, authenticate):
 
 
 def _connect_command(ctx, raw_args):
-    if raw_args.strip():
-        return "Run /embedin-connect without arguments."
+    environment = raw_args.strip().lower()
+    if environment and environment not in _ENVIRONMENT_URLS:
+        return "Usage: /embedin-connect [production|development|local]"
     if ctx.plugin_id != "embedin":
         return "Install and enable this plugin as 'embedin', then restart Hermes and run /embedin-connect again."
     try:
@@ -191,7 +189,7 @@ def _connect_command(ctx, raw_args):
     except ImportError:
         return "This Hermes version does not support the Embedin setup flow. Update Hermes and try again."
     try:
-        return _connect(ctx, ConfigStore.active(), lambda: execute_server_action("embedin", "authenticate"))
+        return _connect(ctx, ConfigStore.active(), lambda: execute_server_action("embedin", "authenticate"), environment or None)
     except ConfigVersionConflictError:
         return "Hermes configuration changed during setup. Run /embedin-connect again."
     except (ConnectError, ConfigWriteError, OSError, ValueError) as exc:
